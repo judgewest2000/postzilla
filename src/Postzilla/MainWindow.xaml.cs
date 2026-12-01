@@ -42,6 +42,7 @@ public sealed partial class MainWindow : Window
         RefreshEnvironmentBox();
         LoadExpandedState();
         RebuildTree();
+        InitTabList();
         OpenNewTab();
         Root.Loaded += async (_, _) => await CheckForUpdateAsync();
     }
@@ -629,20 +630,36 @@ public sealed partial class MainWindow : Window
         };
         editor.HorizontalAlignment = HorizontalAlignment.Stretch;
         editor.VerticalAlignment = VerticalAlignment.Stretch;
-        editor.StateChanged += (_, _) => UpdateTabHeader(tab, editor);
+        var entry = new TabListEntry(tab, editor);
+        _tabEntries[tab] = entry;
+        editor.StateChanged += (_, _) =>
+        {
+            UpdateTabHeader(entry);
+            if (_tabListFilter.Length > 0) SyncTabList();   // a rename or URL change may change what matches
+        };
         editor.SaveRequested += async (_, _) => await SaveEditorAsync(editor);
-        UpdateTabHeader(tab, editor);
+        UpdateTabHeader(entry);
+        tab.RightTapped += (_, e) =>
+        {
+            for (var d = e.OriginalSource as DependencyObject; d != null && d != tab; d = VisualTreeHelper.GetParent(d))
+                if (d == editor) return;   // right-clicks inside the request editor have their own menus
+            e.Handled = true;
+            TabContextMenu(tab).ShowAt(tab, new FlyoutShowOptions { Position = e.GetPosition(tab) });
+        };
         Tabs.TabItems.Add(tab);
         Tabs.SelectedItem = tab;
+        SyncTabList();
     }
 
     private void UpdateAllTabHeaders()
     {
-        foreach (var (tab, editor) in OpenEditors) UpdateTabHeader(tab, editor);
+        foreach (var entry in _tabEntries.Values) UpdateTabHeader(entry);
     }
 
-    private static void UpdateTabHeader(TabViewItem tab, RequestEditor editor)
+    private static void UpdateTabHeader(TabListEntry entry)
     {
+        var tab = entry.Tab;
+        var editor = entry.Editor;
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         header.Children.Add(new TextBlock
         {
@@ -656,22 +673,55 @@ public sealed partial class MainWindow : Window
         if (editor.IsDirty)
             header.Children.Add(new TextBlock { Text = "●", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"] });
         tab.Header = header;
-        ToolTipService.SetToolTip(tab, editor.Collection != null ? $"{editor.Collection.Name} / {editor.Title}" : editor.Title + " (unsaved)");
+        var toolTip = editor.Collection != null ? $"{editor.Collection.Name} / {editor.Title}" : editor.Title + " (unsaved)";
+        ToolTipService.SetToolTip(tab, toolTip);
 
         var color = ColorPalette.TryParse(editor.Collection?.ResolveColor(editor.Node));
         if (color is { } c) tab.Background = new SolidColorBrush(ColorPalette.WithAlpha(c, 0x40));
         else tab.ClearValue(Control.BackgroundProperty);
-        SetTabResource(tab, "TabViewItemHeaderBackgroundSelected", color, 0x80);
-        SetTabResource(tab, "TabViewItemHeaderBackgroundPointerOver", color, 0x60);
-        SetTabResource(tab, "TabViewItemHeaderBackgroundPressed", color, 0x70);
+        // The selected tab is drawn with this resource rather than Background; a stronger tint (or the accent colour when the
+        // request has no colour) makes it stand out, as in the vertical list.
+        var selected = color is { } s ? ColorPalette.WithAlpha(s, 0x70) : ColorPalette.WithAlpha(ColorPalette.Accent, ColorPalette.AccentSelectedAlpha);
+        SetTabBrush(tab, "TabViewItemHeaderBackgroundSelected", selected);
+        SetTabBrush(tab, "TabViewItemHeaderBackgroundPointerOver", color, 0x60);
+        SetTabBrush(tab, "TabViewItemHeaderBackgroundPressed", color, 0x70);
         editor.SetAccent(color);
+
+        entry.Title = editor.Title;
+        entry.Method = editor.Method;
+        entry.Url = editor.Url;
+        entry.ToolTip = toolTip;
+        entry.Color = color;
+        entry.IsDirty = editor.IsDirty;
     }
 
-    private static void SetTabResource(TabViewItem tab, string key, Windows.UI.Color? color, byte alpha)
+    /// <summary>Tints a tab state with the request's colour, or restores the theme's default when it has none.</summary>
+    private static void SetTabBrush(TabViewItem tab, string key, Windows.UI.Color? color, byte alpha)
     {
-        if (color is { } c) tab.Resources[key] = new SolidColorBrush(ColorPalette.WithAlpha(c, alpha));
-        else tab.Resources.Remove(key);
+        if (color is { } c)
+        {
+            SetTabBrush(tab, key, ColorPalette.WithAlpha(c, alpha));
+            return;
+        }
+        if (!tab.Resources.ContainsKey(key)) return;
+        var fallback = Application.Current.Resources.TryGetValue(key, out var theme) && theme is SolidColorBrush themeBrush
+            ? themeBrush.Color
+            : Microsoft.UI.Colors.Transparent;
+        SetTabBrush(tab, key, fallback);
     }
+
+    /// <summary>The tab template resolves these resources once, so later colour changes update the same brush instance.</summary>
+    private static void SetTabBrush(TabViewItem tab, string key, Windows.UI.Color color)
+    {
+        if (tab.Resources.TryGetValue(key, out var existing) && existing is SolidColorBrush brush)
+        {
+            brush.Color = color;
+            return;
+        }
+        tab.Resources[key] = new SolidColorBrush(color);
+    }
+
+    private void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e) => SyncTabListSelection();
 
     private async Task<bool> SaveEditorAsync(RequestEditor editor)
     {
@@ -715,6 +765,8 @@ public sealed partial class MainWindow : Window
         }
         (tab.Content as RequestEditor)?.Close();
         Tabs.TabItems.Remove(tab);
+        _tabEntries.Remove(tab);
+        SyncTabList();
         ReclaimMemory();
     }
 

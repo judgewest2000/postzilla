@@ -52,6 +52,7 @@ public static class Dialogs
         (string Keys, string Action)[] keys =
         [
             ("Ctrl+Enter / F5", "Send request"),
+            ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
             ("Ctrl+Space", "GraphQL autocomplete"),
             ("F1", "GraphQL docs for the word at the caret"),
             ("Shift+Alt+F", "Format GraphQL / JSON"),

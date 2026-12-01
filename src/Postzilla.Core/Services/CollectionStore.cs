@@ -30,6 +30,7 @@ public sealed class CollectionStore
     public string CollectionsDirectory => Path.Combine(RootDirectory, "collections");
     private string EnvironmentsFile => Path.Combine(RootDirectory, "environments.json");
     private string ExpandedFile => Path.Combine(RootDirectory, "expanded.json");
+    private string SettingsFile => Path.Combine(RootDirectory, "settings.json");
 
     /// <summary>Creates the data folder and an example collection on first run.</summary>
     public void EnsureInitialized()
@@ -111,6 +112,26 @@ public sealed class CollectionStore
     {
         Directory.CreateDirectory(RootDirectory);
         WriteAtomic(ExpandedFile, JsonSerializer.Serialize(ids.ToList(), JsonUtil.Options));
+    }
+
+    public AppSettings LoadSettings()
+    {
+        try
+        {
+            return File.Exists(SettingsFile)
+                ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsFile), JsonUtil.Options) ?? new()
+                : new();
+        }
+        catch (JsonException)
+        {
+            return new();
+        }
+    }
+
+    public void SaveSettings(AppSettings settings)
+    {
+        Directory.CreateDirectory(RootDirectory);
+        WriteAtomic(SettingsFile, JsonSerializer.Serialize(settings, JsonUtil.Options));
     }
 
     /// <summary>Imports a Postzilla or Postman collection file. The result is not yet saved.</summary>

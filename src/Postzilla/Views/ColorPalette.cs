@@ -25,6 +25,11 @@ public static class ColorPalette
 
     public static Color WithAlpha(Color c, byte alpha) => Color.FromArgb(alpha, c.R, c.G, c.B);
 
+    /// <summary>The (brighter, in dark theme) Windows accent colour, used to highlight the selected tab of a request with no colour.</summary>
+    public static Color Accent => (Color)Microsoft.UI.Xaml.Application.Current.Resources["SystemAccentColorLight2"];
+
+    public const byte AccentSelectedAlpha = 0x80;
+
     /// <summary>Black or white, whichever reads better on <paramref name="c"/>.</summary>
     public static Color ContrastText(Color c)
     {

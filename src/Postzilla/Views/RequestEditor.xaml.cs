@@ -78,8 +78,9 @@ public sealed partial class RequestEditor : UserControl
     public bool IsDirty => _dirty;
     public string Title => Node?.Name ?? _draftName;
     public string Method => MethodBox.SelectedItem as string ?? "GET";
+    public string Url => UrlBox.Text;
 
-    /// <summary>Raised when the title, method or dirty state changes.</summary>
+    /// <summary>Raised when the title, method, URL or dirty state changes.</summary>
     public event EventHandler? StateChanged;
 
     public event EventHandler? SaveRequested;
@@ -210,6 +211,7 @@ public sealed partial class RequestEditor : UserControl
             SetParams(UrlQuery.Parse(UrlBox.Text).Concat(disabled));
         }
         MarkChanged();
+        NotifyStateChanged();
     }
 
     private void OnParamsChanged(object? sender, EventArgs e)
