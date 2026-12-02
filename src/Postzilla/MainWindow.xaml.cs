@@ -168,6 +168,7 @@ public sealed partial class MainWindow : Window
         }
         EmptyHint.Visibility = _collections.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateAllTabHeaders();
+        UpdateOpenCounts();
         // Containers are realized later and can reset nested expansion; re-apply it, then resume tracking user changes.
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
@@ -247,6 +248,62 @@ public sealed partial class MainWindow : Window
 
     private TreeEntry? FindEntry(string id) => Flatten(RootEntries).FirstOrDefault(e => e.Id == id);
 
+    /// <summary>A collection row covers every tab from that collection, a folder its requests (at any depth), a request just its own tab.</summary>
+    private static bool IsOpenOn(RequestEditor editor, TreeEntry entry) => entry.Kind switch
+    {
+        TreeEntryKind.Collection => editor.Collection == entry.Collection,
+        TreeEntryKind.Request => editor.Node != null && editor.Node == entry.Node,
+        _ => editor.Node != null && editor.Collection == entry.Collection && ContainsNode(entry.Node!.Children, editor.Node),
+    };
+
+    private static bool ContainsNode(IEnumerable<CollectionNode> nodes, CollectionNode node) =>
+        nodes.Any(n => n == node || ContainsNode(n.Children, node));
+
+    /// <summary>Count bubbles go on collections and requests; folders would mostly repeat their collection's.</summary>
+    private void UpdateOpenCounts()
+    {
+        var editors = OpenEditors.Select(x => x.Editor).ToList();
+        foreach (var entry in Flatten(RootEntries))
+            entry.OpenCount = entry.Kind == TreeEntryKind.Folder ? 0 : editors.Count(e => IsOpenOn(e, entry));
+    }
+
+    /// <summary>Tabs in their shown order.</summary>
+    private IEnumerable<TabListEntry> OpenTabEntries =>
+        Tabs.TabItems.OfType<TabViewItem>().Select(t => _tabEntries.GetValueOrDefault(t)).OfType<TabListEntry>();
+
+    /// <summary>Lists open tabs (all of them, or those from one collection, folder or request); picking one selects that tab.</summary>
+    private MenuFlyoutSubItem OpenTabsSubMenu(TreeEntry? scope = null)
+    {
+        var matches = OpenTabEntries.Where(e => scope == null || IsOpenOn(e.Editor, scope)).ToList();
+        var sub = new MenuFlyoutSubItem { Text = $"Open tabs ({matches.Count})", Icon = new FontIcon { Glyph = "\uE737" } };
+        if (matches.Count == 0)
+        {
+            sub.Items.Add(new MenuFlyoutItem { Text = "No open tabs", IsEnabled = false });
+            return sub;
+        }
+        foreach (var entry in matches)
+        {
+            var item = new MenuFlyoutItem { Text = OpenTabLabel(entry.Editor) };
+            ToolTipService.SetToolTip(item, entry.ToolTip);
+            item.Click += (_, _) => Tabs.SelectedItem = entry.Tab;
+            if (sub.Items.Count > 0) sub.Items.Add(new MenuFlyoutSeparator());
+            sub.Items.Add(item);
+        }
+        return sub;
+    }
+
+    /// <summary>The name (if any), method and title, URL, then the start of the body: at most five lines, each trimmed to 80 characters.</summary>
+    private static string OpenTabLabel(RequestEditor editor)
+    {
+        const int maxLines = 5, maxLength = 80;
+        var lines = new List<string>();
+        if (editor.TabName.Length > 0) lines.Add(editor.TabName);
+        lines.Add($"{editor.Method} {editor.Title}{(editor.IsDirty ? " ●" : "")}");
+        if (editor.Url.Trim().Length > 0) lines.Add(editor.Url.Trim());
+        lines.AddRange(editor.BodyText.Split('\n').Select(l => l.TrimEnd()).Where(l => l.Trim().Length > 0));
+        return string.Join("\n", lines.Take(maxLines).Select(l => l.Length > maxLength ? l[..maxLength].TrimEnd() + "…" : l));
+    }
+
     private void CollectionTree_ItemInvoked(TreeView sender, TreeViewItemInvokedEventArgs args)
     {
         if (args.InvokedItem is not TreeEntry entry) return;
@@ -273,6 +330,7 @@ public sealed partial class MainWindow : Window
             Add("New request", "\uE710", () => _ = NewRequestInAsync(entry));
             Add("New folder", "\uE8F4", () => _ = NewFolderInAsync(entry));
             Add("New request from cURL…", "\uE77F", () => _ = NewRequestFromCurlInAsync(entry));
+            menu.Items.Add(OpenTabsSubMenu(entry));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         if (entry.Kind == TreeEntryKind.Request)
@@ -620,7 +678,7 @@ public sealed partial class MainWindow : Window
         editor.FocusUrl();
     }
 
-    private void AddTab(RequestEditor editor)
+    private void AddTab(RequestEditor editor, TabViewItem? after = null)
     {
         var tab = new TabViewItem
         {
@@ -635,6 +693,7 @@ public sealed partial class MainWindow : Window
         editor.StateChanged += (_, _) =>
         {
             UpdateTabHeader(entry);
+            UpdateOpenCounts();   // the request may have been saved into (or deleted from) a collection
             if (_tabListFilter.Length > 0) SyncTabList();   // a rename or URL change may change what matches
         };
         editor.SaveRequested += async (_, _) => await SaveEditorAsync(editor);
@@ -646,9 +705,21 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             TabContextMenu(tab).ShowAt(tab, new FlyoutShowOptions { Position = e.GetPosition(tab) });
         };
-        Tabs.TabItems.Add(tab);
+        var at = after != null ? Tabs.TabItems.IndexOf(after) : -1;
+        if (at >= 0) Tabs.TabItems.Insert(at + 1, tab);
+        else Tabs.TabItems.Add(tab);
         Tabs.SelectedItem = tab;
         SyncTabList();
+    }
+
+    /// <summary>Opens the request as it is now (including unsaved edits) in a new untitled tab right after it, not linked to the saved request.</summary>
+    private void DuplicateTab(TabListEntry source)
+    {
+        var editor = new RequestEditor(source.Editor.GetRequest(), null, null, $"Untitled {_untitledCounter++}", GetVariables);
+        if (source.Editor.TabName.Length > 0) editor.TabName = $"{source.Editor.TabName} (copy)";
+        editor.MarkUnsaved();
+        AddTab(editor, after: source.Tab);
+        editor.FocusUrl();
     }
 
     private void UpdateAllTabHeaders()
@@ -656,11 +727,21 @@ public sealed partial class MainWindow : Window
         foreach (var entry in _tabEntries.Values) UpdateTabHeader(entry);
     }
 
-    private static void UpdateTabHeader(TabListEntry entry)
+    private void UpdateTabHeader(TabListEntry entry)
     {
         var tab = entry.Tab;
         var editor = entry.Editor;
+        var named = editor.TabName.Length > 0;
+        // The user's name (or the box to type it), method and title on the left, then the collection, smaller and grey, on the right.
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        if (entry.IsEditingName && !IsVerticalTabs)
+            header.Children.Add(TopTabNameBox(entry));
+        else if (named)
+            header.Children.Add(new TextBlock
+            {
+                Text = editor.TabName, MaxWidth = 220, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+            });
         header.Children.Add(new TextBlock
         {
             Text = editor.Method,
@@ -669,11 +750,23 @@ public sealed partial class MainWindow : Window
             Foreground = TreeEntry.MethodBrushFor(editor.Method),
             VerticalAlignment = VerticalAlignment.Center,
         });
-        header.Children.Add(new TextBlock { Text = editor.Title, MaxWidth = 220, TextTrimming = TextTrimming.CharacterEllipsis });
+        header.Children.Add(new TextBlock
+        {
+            Text = editor.Title, MaxWidth = 220, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+            FontWeight = named ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold,
+        });
+        if (editor.Collection != null)
+            header.Children.Add(new TextBlock
+            {
+                Text = editor.Collection.Name, MaxWidth = 160, FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            });
         if (editor.IsDirty)
             header.Children.Add(new TextBlock { Text = "●", FontSize = 10, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"] });
         tab.Header = header;
-        var toolTip = editor.Collection != null ? $"{editor.Collection.Name} / {editor.Title}" : editor.Title + " (unsaved)";
+        var name = named ? editor.TabName + " · " : "";
+        var toolTip = editor.Collection != null ? $"{name}{editor.Collection.Name} / {editor.Title}" : $"{name}{editor.Title} (unsaved)";
         ToolTipService.SetToolTip(tab, toolTip);
 
         var color = ColorPalette.TryParse(editor.Collection?.ResolveColor(editor.Node));
@@ -688,6 +781,8 @@ public sealed partial class MainWindow : Window
         editor.SetAccent(color);
 
         entry.Title = editor.Title;
+        entry.Name = editor.TabName;
+        entry.CollectionName = editor.Collection?.Name ?? "";
         entry.Method = editor.Method;
         entry.Url = editor.Url;
         entry.ToolTip = toolTip;

@@ -37,12 +37,14 @@
                 <ColumnDefinition Width="*" MinWidth="640" />
             </Grid.ColumnDefinitions>
 
-            <!-- Sidebar -->
-            <Grid Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+            <!-- Sidebar; with tabs below the collections, TabListPanel is moved into row 3 under a splitter -->
+            <Grid x:Name="ExplorerPanel" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                   BorderThickness="0,1,1,0" CornerRadius="0,8,0,0" RowSpacing="4" Padding="4,8,4,4">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
+                    <RowDefinition Height="*" MinHeight="80" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition x:Name="ExplorerTabListRow" Height="0" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <Grid Padding="8,0,0,0">
@@ -79,6 +81,12 @@
                                     <TextBlock Text="{x:Bind MethodLabel}" Foreground="{x:Bind MethodBrush}" Visibility="{x:Bind MethodVisibility}"
                                                FontSize="11" FontWeight="Bold" Width="32" VerticalAlignment="Center" />
                                     <TextBlock Text="{x:Bind Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    <Border Visibility="{x:Bind OpenCountVisibility, Mode=OneWay}" Background="{x:Bind BadgeBrush}" CornerRadius="9"
+                                            MinWidth="18" Height="18" Padding="5,0" VerticalAlignment="Center"
+                                            ToolTipService.ToolTip="{x:Bind OpenCountToolTip, Mode=OneWay}">
+                                        <TextBlock Text="{x:Bind OpenCountText, Mode=OneWay}" FontSize="11" FontWeight="SemiBold" Foreground="{x:Bind BadgeTextBrush}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
                                 </StackPanel>
                             </TreeViewItem>
                         </DataTemplate>
@@ -87,7 +95,9 @@
                 <TextBlock x:Name="EmptyHint" Grid.Row="1" Margin="12" TextWrapping="Wrap" Visibility="Collapsed"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            Text="No collections yet. Create one, import a Postman/Postzilla file, or save a request." />
-                <Grid Grid.Row="2" ColumnSpacing="6" Padding="8,8,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                <views:PaneSplitter x:Name="ExplorerTabSplitter" Grid.Row="2" IsHorizontal="True" Target="3" ShowLine="True" Visibility="Collapsed"
+                                    ToolTipService.ToolTip="Drag to resize · double-click to reset" />
+                <Grid Grid.Row="4" ColumnSpacing="6" Padding="8,8,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -154,15 +164,22 @@
                             <DataTemplate x:DataType="views:TabListEntry">
                                 <Grid ColumnSpacing="8" Padding="10,5,2,5" CornerRadius="4" Background="{x:Bind Background, Mode=OneWay}"
                                       ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}"
-                                      RightTapped="TabListItem_RightTapped" PointerReleased="TabListItem_PointerReleased">
+                                      RightTapped="TabListItem_RightTapped" PointerReleased="TabListItem_PointerReleased"
+                                      PointerEntered="TabListItem_PointerEntered" PointerExited="TabListItem_PointerExited">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <Border Width="10" Height="10" CornerRadius="5" Background="{x:Bind Swatch, Mode=OneWay}" VerticalAlignment="Center" />
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBox x:Name="NameBox" x:Load="{x:Bind IsEditingName, Mode=OneWay}" Margin="0,0,0,2" MinHeight="0" Padding="6,2"
+                                                 PlaceholderText="Name this tab" Text="{x:Bind EditName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                 Loaded="TabNameBox_Loaded" KeyDown="TabNameBox_KeyDown" LostFocus="TabNameBox_LostFocus" />
+                                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" Visibility="{x:Bind NameVisibility, Mode=OneWay}"
+                                                   FontWeight="Bold" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontWeight="{x:Bind TitleWeight, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                                         <StackPanel Orientation="Horizontal" Spacing="6">
                                             <TextBlock Text="{x:Bind Method, Mode=OneWay}" Foreground="{x:Bind MethodBrush, Mode=OneWay}" FontSize="11"
@@ -170,10 +187,18 @@
                                             <TextBlock Text="{x:Bind Detail, Mode=OneWay}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
+                                        <TextBlock Text="{x:Bind CollectionName, Mode=OneWay}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                                   Visibility="{x:Bind CollectionVisibility, Mode=OneWay}"
+                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                                     </StackPanel>
-                                    <TextBlock Grid.Column="2" Text="●" FontSize="10" VerticalAlignment="Center"
+                                    <Button Grid.Column="2" Style="{StaticResource IconButtonStyle}" Click="TabListRename_Click" VerticalAlignment="Center"
+                                            AutomationProperties.Name="Name tab"
+                                            Visibility="{x:Bind RenameButtonVisibility, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RenameToolTip, Mode=OneWay}">
+                                        <FontIcon Glyph="&#xE70F;" FontSize="11" />
+                                    </Button>
+                                    <TextBlock Grid.Column="3" Text="●" FontSize="10" VerticalAlignment="Center"
                                                Foreground="{x:Bind DirtyBrush, Mode=OneWay}" Visibility="{x:Bind DirtyVisibility, Mode=OneWay}" />
-                                    <Button Grid.Column="3" Style="{StaticResource IconButtonStyle}" Click="TabListClose_Click" AutomationProperties.Name="Close tab"
+                                    <Button Grid.Column="4" Style="{StaticResource IconButtonStyle}" Click="TabListClose_Click" AutomationProperties.Name="Close tab"
                                             VerticalAlignment="Center" ToolTipService.ToolTip="Close (Ctrl+W)">
                                         <FontIcon Glyph="&#xE711;" FontSize="10" />
                                     </Button>

@@ -15,18 +15,20 @@ using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 namespace Postzilla;
 
 /// <summary>
-/// Optional vertical tab list (left or right) for when there are lots of requests open. The TabView stays the single
+/// Optional vertical tab list (left, right or below the collections) for when there are lots of requests open. The TabView stays the single
 /// source of truth (order, selection, content); in vertical mode its own strip is hidden and <see cref="TabList"/> mirrors it.
 /// </summary>
 public sealed partial class MainWindow
 {
     private const double MinTabListWidth = 140;
     private const double MaxTabListWidth = 700;
+    private const double MinTabListHeight = 120;
 
     private readonly Dictionary<TabViewItem, TabListEntry> _tabEntries = new();
     private readonly ObservableCollection<TabListEntry> _tabListEntries = new();
     private TabPosition _tabPosition = TabPosition.Top;
     private double _tabListWidth = AppSettings.DefaultTabListWidth;
+    private double _tabListHeight = AppSettings.DefaultTabListHeight;
     private bool _syncingTabList;
     private bool _reorderingTabs;
     private string _tabListFilter = "";
@@ -51,6 +53,7 @@ public sealed partial class MainWindow
         _tabListWidth = settings.TabListWidth > 0
             ? Math.Clamp(settings.TabListWidth, MinTabListWidth, MaxTabListWidth)
             : AppSettings.DefaultTabListWidth;
+        _tabListHeight = settings.TabListHeight > 0 ? Math.Max(settings.TabListHeight, MinTabListHeight) : AppSettings.DefaultTabListHeight;
         ApplyTabPosition();
     }
 
@@ -65,11 +68,18 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>The list's height under the collections as the user last left it.</summary>
+    private double CurrentTabListHeight =>
+        _tabPosition == TabPosition.BelowCollections && ExplorerTabListRow.Height is { IsAbsolute: true, Value: > 0 } height ? height.Value : _tabListHeight;
+
     private void SaveTabSettings()
     {
         try
         {
-            _store.SaveSettings(new AppSettings { TabPosition = _tabPosition, TabListWidth = CurrentTabListWidth });
+            _store.SaveSettings(new AppSettings
+            {
+                TabPosition = _tabPosition, TabListWidth = CurrentTabListWidth, TabListHeight = CurrentTabListHeight,
+            });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
@@ -78,6 +88,7 @@ public sealed partial class MainWindow
     {
         if (position == _tabPosition) return;
         _tabListWidth = CurrentTabListWidth;
+        _tabListHeight = CurrentTabListHeight;
         _tabPosition = position;
         ApplyTabPosition();
         SaveTabSettings();
@@ -85,6 +96,7 @@ public sealed partial class MainWindow
 
     private void ApplyTabPosition()
     {
+        foreach (var editing in _tabEntries.Values.Where(e => e.IsEditingName).ToList()) CommitRenameTab(editing);
         foreach (var column in new[] { LeftTabListColumn, RightTabListColumn })
         {
             column.MinWidth = 0;
@@ -92,9 +104,28 @@ public sealed partial class MainWindow
             column.Width = new GridLength(0);
         }
 
+        var below = _tabPosition == TabPosition.BelowCollections;
+        MoveTabListPanel(below ? ExplorerPanel : QueryArea);
+        ExplorerTabListRow.MinHeight = below ? MinTabListHeight : 0;
+        ExplorerTabListRow.Height = new GridLength(below ? _tabListHeight : 0);
+        ExplorerTabSplitter.Visibility = below ? Visibility.Visible : Visibility.Collapsed;
+        if (below)
+        {
+            Grid.SetRow(TabListPanel, 3);
+            Grid.SetColumn(TabListPanel, 0);
+            TabListPanel.BorderThickness = new Thickness(0);
+            TabListPanel.CornerRadius = new CornerRadius(0);
+            TabListPanel.Padding = new Thickness(0);
+        }
+        else
+        {
+            Grid.SetRow(TabListPanel, 0);
+            TabListPanel.Padding = new Thickness(4, 8, 4, 4);
+        }
+
         var visibility = IsVerticalTabs ? Visibility.Visible : Visibility.Collapsed;
         TabListPanel.Visibility = visibility;
-        TabListSplitter.Visibility = visibility;
+        TabListSplitter.Visibility = IsVerticalTabs && !below ? Visibility.Visible : Visibility.Collapsed;
         if (ActiveTabListColumn is { } active)
         {
             var left = _tabPosition == TabPosition.Left;
@@ -112,6 +143,16 @@ public sealed partial class MainWindow
         }
         ApplyTabStripVisibility();
         SyncTabList();
+    }
+
+    /// <summary>The one tab list panel moves between the main area (left/right) and the sidebar (below the collections).</summary>
+    private void MoveTabListPanel(Grid host)
+    {
+        // Parent isn't reliable before the window has loaded, so ask the panels themselves.
+        if (host.Children.Contains(TabListPanel)) return;
+        var other = ReferenceEquals(host, ExplorerPanel) ? QueryArea : ExplorerPanel;
+        other.Children.Remove(TabListPanel);
+        host.Children.Add(TabListPanel);
     }
 
     /// <summary>TabView has no vertical layout, so in vertical mode its horizontal strip (template part TabContainerGrid) is collapsed.</summary>
@@ -168,15 +209,105 @@ public sealed partial class MainWindow
         TabList.CanReorderItems = !filtering;
         TabList.CanDragItems = !filtering;
         SyncTabListSelection();
+        UpdateOpenCounts();
     }
 
     private bool MatchesTabListFilter(TabListEntry entry)
     {
         if (_tabListFilter.Length == 0) return true;
-        return Matches(entry.Title) || Matches(entry.Method) || Matches(entry.Url) || Matches(entry.ToolTip);
+        return Matches(entry.Name) || Matches(entry.Title) || Matches(entry.Method) || Matches(entry.Url) || Matches(entry.ToolTip);
     }
 
     private bool Matches(string text) => text.Contains(_tabListFilter, StringComparison.OrdinalIgnoreCase);
+
+    // ------------------------------------------------------------------ naming (a temporary label to tell tabs apart)
+
+    /// <summary>Opens the inline name box: at the top of the entry in the vertical list, or in the tab header with tabs on top.</summary>
+    private void StartRenameTab(TabListEntry entry)
+    {
+        foreach (var other in _tabEntries.Values.Where(e => e.IsEditingName && !ReferenceEquals(e, entry)).ToList()) CommitRenameTab(other);
+        Tabs.SelectedItem = entry.Tab;
+        entry.EditName = entry.Editor.TabName;
+        entry.IsEditingName = true;
+        if (IsVerticalTabs) TabList.ScrollIntoView(entry);
+        else UpdateTabHeader(entry);
+    }
+
+    private void CommitRenameTab(TabListEntry entry)
+    {
+        if (!entry.IsEditingName) return;
+        entry.IsEditingName = false;
+        entry.Editor.TabName = entry.EditName;   // raises StateChanged when it changes, which redraws the header
+        UpdateTabHeader(entry);
+    }
+
+    private void CancelRenameTab(TabListEntry entry)
+    {
+        if (!entry.IsEditingName) return;
+        entry.IsEditingName = false;
+        UpdateTabHeader(entry);
+    }
+
+    private TextBox TopTabNameBox(TabListEntry entry)
+    {
+        var box = new TextBox
+        {
+            Text = entry.EditName, PlaceholderText = "Name this tab", MinWidth = 140, MinHeight = 0, Padding = new Thickness(6, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center, DataContext = entry,
+        };
+        box.TextChanged += (_, _) => entry.EditName = box.Text;
+        box.Loaded += TabNameBox_Loaded;
+        box.KeyDown += TabNameBox_KeyDown;
+        box.LostFocus += TabNameBox_LostFocus;
+        return box;
+    }
+
+    private void TabNameBox_Loaded(object sender, RoutedEventArgs e)
+    {
+        var box = (TextBox)sender;
+        box.Focus(FocusState.Programmatic);
+        box.SelectAll();
+    }
+
+    private void TabNameBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (EntryOf(sender) is not { } entry) return;
+        switch (e.Key)
+        {
+            case VirtualKey.Enter:
+                CommitRenameTab(entry);
+                entry.Editor.FocusUrl();
+                e.Handled = true;
+                break;
+            case VirtualKey.Escape:
+                CancelRenameTab(entry);
+                entry.Editor.FocusUrl();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void TabNameBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (EntryOf(sender) is { } entry) CommitRenameTab(entry);
+    }
+
+    private void TabListRename_Click(object sender, RoutedEventArgs e)
+    {
+        if (EntryOf(sender) is not { } entry) return;
+        if (entry.IsEditingName) CommitRenameTab(entry);
+        else StartRenameTab(entry);
+    }
+
+    private void TabListItem_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (EntryOf(sender) is { } entry) entry.IsHovered = true;
+    }
+
+    private void TabListItem_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (EntryOf(sender) is { } entry) entry.IsHovered = false;
+    }
 
     private void TabListSearch_TextChanged(object sender, TextChangedEventArgs e)
     {
@@ -312,6 +443,7 @@ public sealed partial class MainWindow
         yield return TabPositionItem(TabPosition.Top, "Tabs on top");
         yield return TabPositionItem(TabPosition.Left, "Tabs on the left");
         yield return TabPositionItem(TabPosition.Right, "Tabs on the right");
+        yield return TabPositionItem(TabPosition.BelowCollections, "Tabs below the collections");
     }
 
     private RadioMenuFlyoutItem TabPositionItem(TabPosition position, string text)
@@ -324,11 +456,26 @@ public sealed partial class MainWindow
     private MenuFlyout TabContextMenu(TabViewItem tab)
     {
         var menu = new MenuFlyout();
+        void Add(string text, string glyph, Action action)
+        {
+            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
         var close = new MenuFlyoutItem { Text = "Close", Icon = new FontIcon { Glyph = "\uE711" } };
         close.KeyboardAcceleratorTextOverride = "Ctrl+W";
         close.Click += async (_, _) => await CloseTabAsync(tab);
         menu.Items.Add(close);
+        if (_tabEntries.GetValueOrDefault(tab) is { } entry)
+        {
+            Add("Duplicate", "\uE8C8", () => DuplicateTab(entry));
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var named = entry.Editor.TabName.Length > 0;
+            Add(named ? "Change name" : "Set name", "\uE70F", () => StartRenameTab(entry));
+            if (named) Add("Clear name", "\uE894", () => entry.Editor.TabName = "");
+        }
         menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(OpenTabsSubMenu());
         menu.Items.Add(TabPositionSubMenu());
         return menu;
     }

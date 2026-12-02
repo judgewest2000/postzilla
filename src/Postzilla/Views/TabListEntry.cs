@@ -19,6 +19,11 @@ public sealed class TabListEntry : ObservableObject
     private Color? _color;
     private bool _isSelected;
     private bool _isDirty;
+    private string _collectionName = "";
+    private string _name = "";
+    private string _editName = "";
+    private bool _isEditingName;
+    private bool _isHovered;
 
     public TabListEntry(TabViewItem tab, RequestEditor editor)
     {
@@ -52,6 +57,58 @@ public sealed class TabListEntry : ObservableObject
 
     public string Detail => _url.Length > 0 ? _url : "(no URL)";
 
+    /// <summary>The collection the request is saved in; empty (and the line hidden) for unsaved drafts.</summary>
+    public string CollectionName
+    {
+        get => _collectionName;
+        set
+        {
+            if (SetProperty(ref _collectionName, value)) OnPropertyChanged(nameof(CollectionVisibility));
+        }
+    }
+
+    public Visibility CollectionVisibility => _collectionName.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>The user's own label for this tab (see <see cref="RequestEditor.TabName"/>); shown as the top line when set.</summary>
+    public string Name
+    {
+        get => _name;
+        set
+        {
+            if (!SetProperty(ref _name, value)) return;
+            OnPropertyChanged(nameof(NameVisibility));
+            OnPropertyChanged(nameof(RenameToolTip));
+            OnPropertyChanged(nameof(RenameButtonVisibility));
+            OnPropertyChanged(nameof(TitleWeight));
+        }
+    }
+
+    /// <summary>True while the inline name box is showing.</summary>
+    public bool IsEditingName
+    {
+        get => _isEditingName;
+        set
+        {
+            if (SetProperty(ref _isEditingName, value)) OnPropertyChanged(nameof(NameVisibility));
+        }
+    }
+
+    /// <summary>The text in the inline name box; only applied to <see cref="RequestEditor.TabName"/> on Enter or losing focus.</summary>
+    public string EditName { get => _editName; set => SetProperty(ref _editName, value); }
+
+    public bool IsHovered
+    {
+        get => _isHovered;
+        set
+        {
+            if (SetProperty(ref _isHovered, value)) OnPropertyChanged(nameof(RenameButtonVisibility));
+        }
+    }
+
+    public Visibility NameVisibility => _name.Length > 0 && !_isEditingName ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility RenameButtonVisibility => _isHovered || _name.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string RenameToolTip => _name.Length > 0 ? "Change name" : "Set name";
+
     public bool IsDirty
     {
         get => _isDirty;
@@ -82,7 +139,6 @@ public sealed class TabListEntry : ObservableObject
         {
             if (!SetProperty(ref _isSelected, value)) return;
             OnPropertyChanged(nameof(Background));
-            OnPropertyChanged(nameof(TitleWeight));
         }
     }
 
@@ -96,7 +152,8 @@ public sealed class TabListEntry : ObservableObject
 
     public Brush Background => new SolidColorBrush(BackgroundColor());
 
-    public FontWeight TitleWeight => _isSelected ? FontWeights.SemiBold : FontWeights.Normal;
+    /// <summary>The request title is the bold top line, unless the tab has a name, which then takes that place.</summary>
+    public FontWeight TitleWeight => _name.Length > 0 ? FontWeights.Normal : FontWeights.Bold;
 
     private Color BackgroundColor()
     {

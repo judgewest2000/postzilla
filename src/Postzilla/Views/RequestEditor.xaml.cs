@@ -80,7 +80,31 @@ public sealed partial class RequestEditor : UserControl
     public string Method => MethodBox.SelectedItem as string ?? "GET";
     public string Url => UrlBox.Text;
 
-    /// <summary>Raised when the title, method, URL or dirty state changes.</summary>
+    /// <summary>Optional label the user gives this tab to tell it apart; deliberately not saved, so it goes with the tab.</summary>
+    public string TabName
+    {
+        get => _tabName;
+        set
+        {
+            value = value.Trim();
+            if (value == _tabName) return;
+            _tabName = value;
+            NotifyStateChanged();
+        }
+    }
+    private string _tabName = "";
+
+    /// <summary>The body as typed (the query for GraphQL, key=value lines for forms), for previews in menus.</summary>
+    public string BodyText => (BodyMode)Math.Max(0, BodyModeBox.SelectedIndex) switch
+    {
+        BodyMode.Json or BodyMode.Text => BodyBox.Text,
+        BodyMode.GraphQL => QueryBox.Text,
+        BodyMode.FormUrlEncoded or BodyMode.Multipart =>
+            string.Join("\n", _form.Where(f => f.Enabled && f.Key.Length > 0).Select(f => $"{f.Key}={f.Value}")),
+        _ => "",
+    };
+
+    /// <summary>Raised when the title, name, method, URL or dirty state changes.</summary>
     public event EventHandler? StateChanged;
 
     public event EventHandler? SaveRequested;
@@ -164,6 +188,13 @@ public sealed partial class RequestEditor : UserControl
         _savedSnapshot = Snapshot();
         _dirty = false;
         NotifyStateChanged();
+    }
+
+    /// <summary>Compares against an empty request instead, so a draft with content (such as a duplicate) asks before closing.</summary>
+    public void MarkUnsaved()
+    {
+        _savedSnapshot = JsonSerializer.Serialize(new ApiRequest(), JsonUtil.Options);
+        MarkChanged();
     }
 
     private string Snapshot() => JsonSerializer.Serialize(GetRequest(), JsonUtil.Options);

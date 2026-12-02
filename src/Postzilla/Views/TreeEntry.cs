@@ -45,6 +45,30 @@ public sealed class TreeEntry : ObservableObject
         set => SetProperty(ref _isExpanded, value);
     }
 
+    /// <summary>How many tabs are open from this collection (or on this request); shown as a bubble when non-zero.</summary>
+    public int OpenCount
+    {
+        get => _openCount;
+        set
+        {
+            if (!SetProperty(ref _openCount, value)) return;
+            OnPropertyChanged(nameof(OpenCountText));
+            OnPropertyChanged(nameof(OpenCountVisibility));
+            OnPropertyChanged(nameof(OpenCountToolTip));
+        }
+    }
+    private int _openCount;
+
+    public string OpenCountText => _openCount > 99 ? "99+" : _openCount.ToString();
+    public Visibility OpenCountVisibility => _openCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string OpenCountToolTip => _openCount == 1 ? "1 open tab" : $"{_openCount} open tabs";
+
+    public Brush BadgeBrush => ColorPalette.Brush(EffectiveColor)
+                               ?? (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+    public Brush BadgeTextBrush => ColorPalette.TryParse(EffectiveColor) is { } c
+        ? new SolidColorBrush(ColorPalette.ContrastText(c))
+        : (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"];
+
     public string Glyph => Kind == TreeEntryKind.Collection ? "\uE8F1" : "\uE8B7";
     public Visibility GlyphVisibility => Kind == TreeEntryKind.Request ? Visibility.Collapsed : Visibility.Visible;
 
